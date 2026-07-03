@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { CURRENCY_RATES as DEFAULT_RATES } from '../services/data';
+import { supabase } from '../lib/supabase';
 
 export type Currency = 'CHF' | 'USD' | 'GBP' | 'EUR' | 'AED' | 'JPY';
 
@@ -23,10 +24,14 @@ export interface WishlistItem {
 }
 
 export interface User {
+  id: string | null;
   name: string;
   email: string;
+  role: 'customer' | 'admin' | null;
   isLoggedIn: boolean;
 }
+
+const EMPTY_USER: User = { id: null, name: '', email: '', role: null, isLoggedIn: false };
 
 export interface Notification {
   id: string;
@@ -39,6 +44,7 @@ interface GlobalState {
   cart: CartItem[];
   wishlist: WishlistItem[];
   user: User;
+  authLoading: boolean;
   notifications: Notification[];
   currency: Currency;
   currencyRates: Record<string, number>;
@@ -49,8 +55,7 @@ interface GlobalState {
   clearCart: () => void;
   addToWishlist: (item: WishlistItem) => void;
   removeFromWishlist: (id: string) => void;
-  login: (user: Omit<User, 'isLoggedIn'>) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   setCurrency: (c: Currency) => void;
   setSearchQuery: (q: string) => void;
   markNotificationRead: (id: string) => void;
@@ -71,14 +76,48 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } catch { return []; }
   });
 
-  const [user, setUser] = useState<User>(() => {
-    try {
-      const saved = localStorage.getItem('verde_user');
-      return saved ? JSON.parse(saved) : { name: '', email: '', isLoggedIn: false };
-    } catch {
-      return { name: '', email: '', isLoggedIn: false };
-    }
-  });
+  const [user, setUser] = useState<User>(EMPTY_USER);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // Load the profile row (name, role) for a given auth user id
+  const loadProfile = useCallback(async (authUser: { id: string; email?: string | null }) => {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('name, role')
+      .eq('id', authUser.id)
+      .single();
+
+    setUser({
+      id: authUser.id,
+      name: profile?.name || authUser.email?.split('@')[0] || '',
+      email: authUser.email || '',
+      role: (profile?.role as 'customer' | 'admin') || 'customer',
+      isLoggedIn: true,
+    });
+  }, []);
+
+  useEffect(() => {
+    // Check for an existing session on load
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        loadProfile(session.user);
+      } else {
+        setUser(EMPTY_USER);
+      }
+      setAuthLoading(false);
+    });
+
+    // React to sign-in / sign-out / token refresh anywhere in the app
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        loadProfile(session.user);
+      } else {
+        setUser(EMPTY_USER);
+      }
+    });
+
+    return () => listener.subscription.unsubscribe();
+  }, [loadProfile]);
 
   const [currency, setCurrency] = useState<Currency>('CHF');
   const [currencyRates, setCurrencyRates] = useState<Record<string, number>>(DEFAULT_RATES);
@@ -161,15 +200,14 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   }, []);
 
-  const login = useCallback((u: Omit<User, 'isLoggedIn'>) => {
-    const loggedInUser = { ...u, isLoggedIn: true };
-    setUser(loggedInUser);
-    localStorage.setItem('verde_user', JSON.stringify(loggedInUser));
-  }, []);
-
-  const logout = useCallback(() => {
-    setUser({ name: '', email: '', isLoggedIn: false });
-    localStorage.removeItem('verde_user');
+  const logout = useCallback(async () => {
+    await supabase.auth.signOut();
+    setUser(EMPTY_USER);
+    // Cart/wishlist are still device-local for now (Phase 3 moves these to Supabase too)
+    localStorage.removeItem('verde_cart');
+    localStorage.removeItem('verde_wishlist');
+    setCart([]);
+    setWishlist([]);
   }, []);
 
   const markNotificationRead = useCallback((id: string) => {
@@ -178,9 +216,9 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   return (
     <GlobalStateContext.Provider value={{
-      cart, wishlist, user, notifications, currency, currencyRates, searchQuery,
+      cart, wishlist, user, authLoading, notifications, currency, currencyRates, searchQuery,
       addToCart, removeFromCart, updateCartQuantity, clearCart,
-      addToWishlist, removeFromWishlist, login, logout,
+      addToWishlist, removeFromWishlist, logout,
       setCurrency, setSearchQuery, markNotificationRead
     }}>
       {children}

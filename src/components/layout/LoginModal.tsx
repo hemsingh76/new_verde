@@ -1,25 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { X, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useGlobalState } from '@/context/GlobalStateContext';
+import { supabase } from '@/lib/supabase';
 
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
-
-interface StoredUser { name: string; email: string; password: string; }
-
-const getRegisteredUsers = (): StoredUser[] => {
-  try { return JSON.parse(localStorage.getItem('verde_registered_users') || '[]'); }
-  catch { return []; }
-};
-
-const saveRegisteredUser = (user: StoredUser) => {
-  const users = getRegisteredUsers();
-  users.push(user);
-  localStorage.setItem('verde_registered_users', JSON.stringify(users));
-};
 
 export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   const [tab, setTab] = useState<'login' | 'register'>('login');
@@ -30,7 +17,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const { login } = useGlobalState();
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -54,24 +41,30 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     setAcceptedTerms(false); setErrors({}); setShowPassword(false);
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
     if (!email) errs.email = 'Email is required.';
     if (!password) errs.password = 'Password is required.';
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
-    const users = getRegisteredUsers();
-    const found = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.password === password);
-    if (!found) { setErrors({ general: 'No account found. Please register first or check your credentials.' }); return; }
+    setIsSubmitting(true);
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    setIsSubmitting(false);
 
-    login({ name: found.name, email: found.email });
+    if (error) {
+      setErrors({ general: error.message === 'Invalid login credentials'
+        ? 'No account found. Please register first or check your credentials.'
+        : error.message });
+      return;
+    }
+
     toast.success('Welcome back.');
     reset();
     onClose();
   };
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
     if (!fname) errs.fname = 'First name is required.';
@@ -81,17 +74,39 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     if (!acceptedTerms) errs.terms = 'Please accept the terms.';
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
-    const users = getRegisteredUsers();
-    if (users.find(u => u.email.toLowerCase() === email.toLowerCase())) {
-      setErrors({ email: 'An account with this email already exists.' }); return;
+    setIsSubmitting(true);
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { name: `${fname} ${lname}` } },
+    });
+    setIsSubmitting(false);
+
+    if (error) {
+      setErrors({ email: error.message.includes('already registered')
+        ? 'An account with this email already exists.'
+        : error.message });
+      return;
     }
 
-    const newUser = { name: `${fname} ${lname}`, email, password };
-    saveRegisteredUser(newUser);
-    login({ name: newUser.name, email: newUser.email });
-    toast.success('Welcome to VÉRDE.');
+    // If email confirmation is enabled in Supabase Auth settings, there's no
+    // session yet — let the person know to check their inbox.
+    if (data.user && !data.session) {
+      toast.success('Almost there — check your email to confirm your account.');
+    } else {
+      toast.success('Welcome to VÉRDE.');
+    }
     reset();
     onClose();
+  };
+
+  const handleOAuth = async (provider: 'google' | 'apple') => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) toast.error(error.message);
+    // On success the browser redirects away, so nothing else to do here.
   };
 
   const inputClass = (field: string) =>
@@ -145,14 +160,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
               </button>
               {errors.password && <p className="font-sans text-[11px] text-red-400 mt-1">{errors.password}</p>}
             </div>
-            <button type="submit" className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors">
-              Sign In
+            <button type="submit" disabled={isSubmitting} className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors disabled:opacity-50">
+              {isSubmitting ? 'Signing In…' : 'Sign In'}
             </button>
             <div className="flex gap-3">
-              <button type="button" onClick={() => toast.info('Google sign-in coming soon.')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
+              <button type="button" onClick={() => handleOAuth('google')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
                 Google
               </button>
-              <button type="button" onClick={() => toast.info('Apple sign-in coming soon.')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
+              <button type="button" onClick={() => handleOAuth('apple')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
                 Apple
               </button>
             </div>
@@ -194,8 +209,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
               </label>
               {errors.terms && <p className="font-sans text-[11px] text-red-400 mt-1">{errors.terms}</p>}
             </div>
-            <button type="submit" className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors">
-              Create Account
+            <button type="submit" disabled={isSubmitting} className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors disabled:opacity-50">
+              {isSubmitting ? 'Creating Account…' : 'Create Account'}
             </button>
             <p className="text-center font-sans text-[12px] text-[rgba(245,240,232,0.5)]">
               Already have an account?{' '}
