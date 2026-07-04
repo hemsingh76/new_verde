@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { toast } from 'sonner';
 import { CURRENCY_RATES as DEFAULT_RATES } from '../services/data';
 import { supabase } from '../lib/supabase';
 
@@ -64,20 +65,50 @@ interface GlobalState {
 const GlobalStateContext = createContext<GlobalState | undefined>(undefined);
 
 export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [cart, setCart] = useState<CartItem[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('verde_cart') || '[]');
-    } catch { return []; }
-  });
-
-  const [wishlist, setWishlist] = useState<WishlistItem[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('verde_wishlist') || '[]');
-    } catch { return []; }
-  });
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
 
   const [user, setUser] = useState<User>(EMPTY_USER);
   const [authLoading, setAuthLoading] = useState(true);
+
+  // Pull the user's cart from Supabase, joined with watches for display data
+  const fetchCart = useCallback(async (userId: string) => {
+    const { data, error } = await supabase
+      .from('cart_items')
+      .select('watch_id, strap, size, quantity, watches ( name, price, images, collection )')
+      .eq('user_id', userId);
+
+    if (error) { console.error('Failed to load cart', error); return; }
+
+    setCart((data || []).map((row: any) => ({
+      id: row.watch_id,
+      name: row.watches?.name || '',
+      price: row.watches?.price || 0,
+      image: row.watches?.images?.[0] || '',
+      collection: row.watches?.collection || '',
+      quantity: row.quantity,
+      strap: row.strap,
+      size: row.size,
+    })));
+  }, []);
+
+  // Pull the user's wishlist from Supabase, joined with watches for display data
+  const fetchWishlist = useCallback(async (userId: string) => {
+    const { data, error } = await supabase
+      .from('wishlist_items')
+      .select('watch_id, watches ( name, price, images, collection )')
+      .eq('user_id', userId);
+
+    if (error) { console.error('Failed to load wishlist', error); return; }
+
+    setWishlist((data || []).map((row: any) => ({
+      id: row.watch_id,
+      name: row.watches?.name || '',
+      price: row.watches?.price || 0,
+      image: row.watches?.images?.[0] || '',
+      collection: row.watches?.collection || '',
+    })));
+  }, []);
 
   // Load the profile row (name, role) for a given auth user id
   const loadProfile = useCallback(async (authUser: { id: string; email?: string | null }) => {
@@ -94,7 +125,10 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
       role: (profile?.role as 'customer' | 'admin') || 'customer',
       isLoggedIn: true,
     });
-  }, []);
+
+    fetchCart(authUser.id);
+    fetchWishlist(authUser.id);
+  }, [fetchCart, fetchWishlist]);
 
   useEffect(() => {
     // Check for an existing session on load
@@ -103,6 +137,8 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
         loadProfile(session.user);
       } else {
         setUser(EMPTY_USER);
+        setCart([]);
+        setWishlist([]);
       }
       setAuthLoading(false);
     });
@@ -113,6 +149,8 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
         loadProfile(session.user);
       } else {
         setUser(EMPTY_USER);
+        setCart([]);
+        setWishlist([]);
       }
     });
 
@@ -151,61 +189,105 @@ export const GlobalStateProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, []);
 
   const addToCart = useCallback((item: Omit<CartItem, 'quantity'>) => {
+    if (!user.id) return;
+    const userId = user.id;
+
     setCart(prev => {
       const existing = prev.find(i => i.id === item.id && i.strap === item.strap && i.size === item.size);
       const updated = existing
         ? prev.map(i => i === existing ? { ...i, quantity: i.quantity + 1 } : i)
         : [...prev, { ...item, quantity: 1 }];
-      localStorage.setItem('verde_cart', JSON.stringify(updated));
+
+      const newQuantity = existing ? existing.quantity + 1 : 1;
+      supabase
+        .from('cart_items')
+        .upsert(
+          { user_id: userId, watch_id: item.id, strap: item.strap, size: item.size, quantity: newQuantity },
+          { onConflict: 'user_id,watch_id,strap,size' }
+        )
+        .then(({ error }) => {
+          if (error) { console.error('Failed to sync cart', error); toast.error('Could not save cart item.'); fetchCart(userId); }
+        });
+
       return updated;
     });
-  }, []);
+  }, [user.id, fetchCart]);
 
   const removeFromCart = useCallback((id: string, strap: string, size: string) => {
-    setCart(prev => {
-      const updated = prev.filter(i => !(i.id === id && i.strap === strap && i.size === size));
-      localStorage.setItem('verde_cart', JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+    if (!user.id) return;
+    const userId = user.id;
+
+    setCart(prev => prev.filter(i => !(i.id === id && i.strap === strap && i.size === size)));
+
+    supabase
+      .from('cart_items')
+      .delete()
+      .match({ user_id: userId, watch_id: id, strap, size })
+      .then(({ error }) => {
+        if (error) { console.error('Failed to remove cart item', error); toast.error('Could not remove cart item.'); fetchCart(userId); }
+      });
+  }, [user.id, fetchCart]);
 
   const updateCartQuantity = useCallback((id: string, strap: string, size: string, quantity: number) => {
-    if (quantity < 1) return;
-    setCart(prev => {
-      const updated = prev.map(i => (i.id === id && i.strap === strap && i.size === size) ? { ...i, quantity } : i);
-      localStorage.setItem('verde_cart', JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+    if (quantity < 1 || !user.id) return;
+    const userId = user.id;
+
+    setCart(prev => prev.map(i => (i.id === id && i.strap === strap && i.size === size) ? { ...i, quantity } : i));
+
+    supabase
+      .from('cart_items')
+      .update({ quantity })
+      .match({ user_id: userId, watch_id: id, strap, size })
+      .then(({ error }) => {
+        if (error) { console.error('Failed to update cart quantity', error); toast.error('Could not update quantity.'); fetchCart(userId); }
+      });
+  }, [user.id, fetchCart]);
 
   const clearCart = useCallback(() => {
+    if (!user.id) return;
+    const userId = user.id;
+
     setCart([]);
-    localStorage.removeItem('verde_cart');
-  }, []);
+    supabase.from('cart_items').delete().eq('user_id', userId).then(({ error }) => {
+      if (error) console.error('Failed to clear cart', error);
+    });
+  }, [user.id]);
 
   const addToWishlist = useCallback((item: WishlistItem) => {
+    if (!user.id) return;
+    const userId = user.id;
+
     setWishlist(prev => {
       if (prev.some(i => i.id === item.id)) return prev;
-      const updated = [...prev, item];
-      localStorage.setItem('verde_wishlist', JSON.stringify(updated));
-      return updated;
+      return [...prev, item];
     });
-  }, []);
+
+    supabase
+      .from('wishlist_items')
+      .upsert({ user_id: userId, watch_id: item.id }, { onConflict: 'user_id,watch_id' })
+      .then(({ error }) => {
+        if (error) { console.error('Failed to sync wishlist', error); toast.error('Could not save wishlist item.'); fetchWishlist(userId); }
+      });
+  }, [user.id, fetchWishlist]);
 
   const removeFromWishlist = useCallback((id: string) => {
-    setWishlist(prev => {
-      const updated = prev.filter(i => i.id !== id);
-      localStorage.setItem('verde_wishlist', JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+    if (!user.id) return;
+    const userId = user.id;
+
+    setWishlist(prev => prev.filter(i => i.id !== id));
+
+    supabase
+      .from('wishlist_items')
+      .delete()
+      .match({ user_id: userId, watch_id: id })
+      .then(({ error }) => {
+        if (error) { console.error('Failed to remove wishlist item', error); toast.error('Could not remove wishlist item.'); fetchWishlist(userId); }
+      });
+  }, [user.id, fetchWishlist]);
 
   const logout = useCallback(async () => {
     await supabase.auth.signOut();
     setUser(EMPTY_USER);
-    // Cart/wishlist are still device-local for now (Phase 3 moves these to Supabase too)
-    localStorage.removeItem('verde_cart');
-    localStorage.removeItem('verde_wishlist');
     setCart([]);
     setWishlist([]);
   }, []);
