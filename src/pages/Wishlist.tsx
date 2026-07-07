@@ -10,9 +10,23 @@ const Wishlist: React.FC = () => {
   const { user, wishlist, removeFromWishlist, addToCart, currency, currencyRates } = useGlobalState();
   const [, setLocation] = useLocation();
 
+  // There is no /login route in this app — login happens via a modal
+  // (LoginModal), not a page. Redirecting to '/login' here previously sent
+  // users to a URL that matches nothing, falling through to the 404 page.
+  // Show an inline prompt instead.
   if (!user.isLoggedIn) {
-    setLocation('/login');
-    return null;
+    return (
+      <div className="w-full min-h-screen bg-[#1B3A2D] flex items-center justify-center px-6">
+        <div className="text-center max-w-sm">
+          <Heart size={48} className="mx-auto text-[#C9A84C] opacity-50 mb-8" />
+          <h1 className="font-serif text-[36px] text-[#F5F0E8] mb-4">Sign in to view your wishlist.</h1>
+          <p className="font-sans text-[14px] text-[rgba(245,240,232,0.6)] mb-12">
+            Your saved timepieces are waiting for you.
+          </p>
+          <GoldButton onClick={() => setLocation('/')}>Return to Collection</GoldButton>
+        </div>
+      </div>
+    );
   }
 
   return (

@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useLocation } from 'wouter';
 import { WatchCard } from '../components/common/WatchCard';
+// Replaces `import { WATCHES } from '../services/data'` — the homepage now
+// reads live from Supabase instead of the static 6-item array.
 import { useWatches } from '../hooks/useWatches';
 import { useAnimatedCounter } from '../hooks/useAnimatedCounter';
 import { SEOHead } from '../components/common/SEOHead';
@@ -32,6 +34,8 @@ const Landing: React.FC = () => {
     return () => window.removeEventListener('filterchange', applyFilter);
   }, [location]);
 
+  // `watchesLoading` distinguishes "still fetching" from "genuinely no
+  // watches match this filter" — see the loading/empty states below.
   const { watches, loading: watchesLoading } = useWatches();
 
   const filteredWatches = watches.filter(watch => {
@@ -40,6 +44,11 @@ const Landing: React.FC = () => {
     return watch.category.toUpperCase() === filter;
   });
 
+  // Depends on `watches` too, not just `filter` — watches now load
+  // asynchronously from Supabase (previously they were static, available
+  // instantly), so this needs to re-run once real data actually arrives,
+  // otherwise it fires once on mount before any cards exist and never
+  // reveals them until an unrelated scroll event forces a re-check.
   useEffect(() => {
     const timer = setTimeout(() => {
       if (gridRef.current) {
@@ -49,7 +58,7 @@ const Landing: React.FC = () => {
       }
     }, 30);
     return () => clearTimeout(timer);
-  }, [filter]);
+  }, [filter, watches]);
 
   useEffect(() => {
     if (!sessionStorage.getItem('splash')) {

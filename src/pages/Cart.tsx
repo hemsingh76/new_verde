@@ -2,8 +2,7 @@ import React, { useState } from 'react';
 import { useLocation } from 'wouter';
 import { X, ShoppingCart } from 'lucide-react';
 import { useGlobalState } from '../context/GlobalStateContext';
-import { formatPrice } from '../services/data';
-import { useWatches } from '../hooks/useWatches';
+import { formatPrice, WATCHES } from '../services/data';
 import { GoldButton } from '../components/common/GoldButton';
 import { GhostButton } from '../components/common/GhostButton';
 import { WatchCard } from '../components/common/WatchCard';
@@ -36,8 +35,7 @@ const Cart: React.FC = () => {
     removeFromCart(item.id, item.strap, item.size);
   };
 
-  const { watches } = useWatches();
-  const relatedWatches = watches.filter(w => !cart.some(c => c.id === w.id)).slice(0, 3);
+  const relatedWatches = WATCHES.filter(w => !cart.some(c => c.id === w.id)).slice(0, 3);
 
   return (
     <div className="w-full bg-[#1B3A2D] min-h-screen pb-32">
