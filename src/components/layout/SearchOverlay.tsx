@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, X } from 'lucide-react';
-import { WATCHES } from '@/services/data';
+import { useWatches } from '@/hooks/useWatches';
 
 interface SearchOverlayProps {
   isOpen: boolean;
@@ -10,6 +10,7 @@ interface SearchOverlayProps {
 export const SearchOverlay: React.FC<SearchOverlayProps> = ({ isOpen, onClose }) => {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const { watches } = useWatches();
 
   useEffect(() => {
     if (isOpen) {
@@ -28,7 +29,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({ isOpen, onClose })
   if (!isOpen) return null;
 
   const results = query.trim()
-    ? WATCHES.filter(w =>
+    ? watches.filter(w =>
         w.name.toLowerCase().includes(query.toLowerCase()) ||
         w.collection.toLowerCase().includes(query.toLowerCase()) ||
         w.description.toLowerCase().includes(query.toLowerCase())

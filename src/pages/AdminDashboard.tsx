@@ -5,6 +5,11 @@ import { supabase } from '../lib/supabase';
 import { useGlobalState } from '../context/GlobalStateContext';
 import { toast } from 'sonner';
 
+// This whole file replaces the old hardcoded `ADMIN_EMAIL`/`ADMIN_PASSWORD`
+// login gate and the static `WATCHES` import. Access is now controlled by
+// the real logged-in Supabase user's `role` (from the `profiles` table),
+// and all data (watches, users, cart/wishlist counts) is fetched live.
+
 interface Watch {
   id: string;
   name: string;
@@ -47,8 +52,15 @@ const AdminDashboard: React.FC = () => {
   const [watchForm, setWatchForm] = useState(emptyWatchForm);
   const [saving, setSaving] = useState(false);
 
+  // The single source of truth for dashboard access — driven by the
+  // `role` column on this user's `profiles` row, set manually by you via
+  // Supabase Table Editor (see the note near the Users tab below).
   const isAdmin = user.role === 'admin';
 
+  // Fetches everything the dashboard needs in parallel. Cart/wishlist counts
+  // work across ALL users (not just this admin's own) because the
+  // 0002_admin_policies.sql migration grants admins read access to every
+  // user's cart_items/wishlist_items rows via RLS.
   const loadDashboardData = useCallback(async () => {
     setLoadingData(true);
     const [watchesRes, profilesRes, cartRes, wishlistRes] = await Promise.all([
@@ -100,20 +112,95 @@ const AdminDashboard: React.FC = () => {
     setWatchModalOpen(true);
   };
 
+  // Handles both Add and Edit — same form, same payload shape. Only
+  // succeeds because the `watches_admin_write`/`watches_admin_update` RLS
+  // policies (from 0001_init.sql) check this user's role server-side; the
+  // frontend gate above is just UX, not the real security boundary.
+  const [uploadingImage, setUploadingImage] = useState(false);
+
+  // Uploads a picked file to the "watch-images" Storage bucket (created by
+  // 0003_storage_bucket.sql) and stores the resulting public URL in the
+  // form. This replaces manually typing an image path/URL.
+  // Allowed types/size mirror the bucket-level settings in
+  // 0004_validation_hardening.sql. This check is just for a fast, friendly
+  // error — the bucket itself is what actually rejects anything else, even
+  // if this check were somehow bypassed.
+  const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+  const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+  const uploadWatchImage = async (file: File) => {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      toast.error('Only JPEG, PNG, or WebP images are allowed.');
+      return;
+    }
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      toast.error('Image must be smaller than 5 MB.');
+      return;
+    }
+
+    setUploadingImage(true);
+
+    // Prefix with a timestamp so re-uploading a file with the same name
+    // (e.g. "watch1.png") doesn't silently overwrite a different watch's image.
+    const filePath = `${Date.now()}-${file.name.replace(/\s+/g, '-')}`;
+
+    const { error: uploadErr } = await supabase.storage
+      .from('watch-images')
+      .upload(filePath, file, { upsert: false });
+
+    if (uploadErr) {
+      // The bucket's own file_size_limit / allowed_mime_types would surface
+      // an error here too, if it ever got past the checks above.
+      toast.error('Failed to upload image. Check the file type and size.');
+      setUploadingImage(false);
+      return;
+    }
+
+    // The bucket is public, so we can get a permanent public URL immediately
+    // rather than a time-limited signed URL.
+    const { data: publicUrlData } = supabase.storage
+      .from('watch-images')
+      .getPublicUrl(filePath);
+
+    setWatchForm(f => ({ ...f, image: publicUrlData.publicUrl }));
+    setUploadingImage(false);
+  };
+
   const saveWatch = async () => {
-    if (!watchForm.id || !watchForm.name || !watchForm.price) {
+    // This mirrors the DB constraints added in 0004_validation_hardening.sql
+    // purely so the person filling the form gets a clear message instead of
+    // a raw Postgres error — the database is still the real enforcement,
+    // this is just better UX on top of it.
+    const trimmedName = watchForm.name.trim();
+    const trimmedCollection = watchForm.collection.trim();
+    const price = Number(watchForm.price);
+
+    if (!watchForm.id || !trimmedName || !watchForm.price) {
       toast.error('ID, name, and price are required.');
       return;
     }
+    if (!trimmedCollection) {
+      toast.error('Collection cannot be empty.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      toast.error('Price must be a positive number.');
+      return;
+    }
+    if (watchForm.limited && watchForm.limited_pieces && Number(watchForm.limited_pieces) <= 0) {
+      toast.error('Limited pieces must be greater than zero.');
+      return;
+    }
+
     setSaving(true);
 
     const payload = {
       id: watchForm.id.trim().toLowerCase().replace(/\s+/g, '-'),
-      name: watchForm.name,
-      collection: watchForm.collection,
+      name: trimmedName,
+      collection: trimmedCollection,
       tagline: watchForm.tagline || null,
       category: watchForm.category,
-      price: Number(watchForm.price),
+      price,
       limited: watchForm.limited,
       limited_pieces: watchForm.limited && watchForm.limited_pieces ? Number(watchForm.limited_pieces) : null,
       description: watchForm.description || null,
@@ -128,7 +215,13 @@ const AdminDashboard: React.FC = () => {
     setSaving(false);
 
     if (error) {
-      toast.error(error.message.includes('duplicate') ? 'A watch with this ID already exists.' : 'Failed to save watch.');
+      // Translate the DB's constraint violation messages into something
+      // readable, in case a request ever slips past the client checks above.
+      if (error.message.includes('duplicate')) toast.error('A watch with this ID already exists.');
+      else if (error.message.includes('watches_price_positive')) toast.error('Price must be a positive number.');
+      else if (error.message.includes('watches_category_valid')) toast.error('Invalid category selected.');
+      else if (error.message.includes('watches_name_not_blank') || error.message.includes('watches_collection_not_blank')) toast.error('Name and collection cannot be empty.');
+      else toast.error('Failed to save watch.');
       return;
     }
 
@@ -137,6 +230,8 @@ const AdminDashboard: React.FC = () => {
     loadDashboardData();
   };
 
+  // Real delete against the watches table (RLS-gated to admins), with a
+  // plain browser confirm() — fine for an internal admin tool.
   const deleteWatch = async (id: string, name: string) => {
     if (!window.confirm(`Delete "${name}"? This cannot be undone.`)) return;
     const { error } = await supabase.from('watches').delete().eq('id', id);
@@ -147,8 +242,14 @@ const AdminDashboard: React.FC = () => {
 
   // Admin role is assigned manually via Supabase Table Editor — this is a
   // single-admin setup, so there's no in-app way to promote/revoke roles.
+  // (User deletion was considered but dropped — deleting auth accounts
+  // requires a deployed Edge Function, which added more setup than it was
+  // worth for now. Can revisit later if needed.)
 
   // --- Auth gates ---
+  // Three states, checked in order: still checking the session, no session
+  // at all, or a session that's logged in but not an admin. Only past all
+  // three does the real dashboard render below.
   if (authLoading) {
     return (
       <div className="w-full min-h-screen bg-[#0F2318] flex items-center justify-center">
@@ -318,6 +419,9 @@ const AdminDashboard: React.FC = () => {
         )}
 
         {/* Users Tab */}
+        {/* Users Tab — read-only by design. There's no promote/revoke button
+            here on purpose: this is a single-admin setup, so the only way
+            to grant admin access is manually, in Supabase's Table Editor. */}
         {activeTab === 'users' && (
           <div className="bg-[#1B3A2D] border border-[rgba(201,168,76,0.1)]">
             <div className="p-6 border-b border-[rgba(201,168,76,0.1)]">
@@ -417,12 +521,30 @@ const AdminDashboard: React.FC = () => {
                   className="w-full bg-transparent border-b border-[rgba(201,168,76,0.3)] px-2 py-3 font-sans text-[14px] text-[#F5F0E8] focus:outline-none focus:border-[#C9A84C]"
                 />
               )}
-              <input
-                placeholder="Image URL (e.g. /images/watch1.png)"
-                value={watchForm.image}
-                onChange={e => setWatchForm(f => ({ ...f, image: e.target.value }))}
-                className="w-full bg-transparent border-b border-[rgba(201,168,76,0.3)] px-2 py-3 font-sans text-[14px] text-[#F5F0E8] focus:outline-none focus:border-[#C9A84C]"
-              />
+              {/* File upload → Supabase Storage, instead of typing a URL by
+                  hand. watchForm.image ends up holding the public URL
+                  Supabase Storage returns after upload. */}
+              <div>
+                <label className="block font-sans text-[11px] tracking-widest uppercase text-[rgba(245,240,232,0.5)] mb-2">
+                  Watch Image
+                </label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingImage}
+                  onChange={e => {
+                    const file = e.target.files?.[0];
+                    if (file) uploadWatchImage(file);
+                  }}
+                  className="w-full font-sans text-[13px] text-[rgba(245,240,232,0.7)] file:mr-4 file:py-2 file:px-4 file:border file:border-[rgba(201,168,76,0.3)] file:bg-transparent file:text-[#C9A84C] file:text-[11px] file:tracking-widest file:uppercase disabled:opacity-50"
+                />
+                {uploadingImage && (
+                  <p className="font-sans text-[11px] text-[rgba(245,240,232,0.4)] mt-2">Uploading…</p>
+                )}
+                {watchForm.image && !uploadingImage && (
+                  <img src={watchForm.image} alt="Preview" className="w-20 h-20 object-cover mt-3 grayscale" />
+                )}
+              </div>
               <textarea
                 placeholder="Description"
                 value={watchForm.description}
@@ -435,7 +557,7 @@ const AdminDashboard: React.FC = () => {
               </p>
               <button
                 onClick={saveWatch}
-                disabled={saving}
+                disabled={saving || uploadingImage}
                 className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors disabled:opacity-50"
               >
                 {saving ? 'Saving…' : editingWatchId ? 'Save Changes' : 'Add Watch'}

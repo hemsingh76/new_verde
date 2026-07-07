@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { X, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
+// Real auth — replaces the old getRegisteredUsers()/saveRegisteredUser()
+// localStorage helpers that used to live in this file.
 import { supabase } from '@/lib/supabase';
 
 interface LoginModalProps {
@@ -41,6 +43,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     setAcceptedTerms(false); setErrors({}); setShowPassword(false);
   };
 
+  // Signs in with Supabase Auth. On success, GlobalStateContext's
+  // onAuthStateChange listener picks up the new session automatically —
+  // no need to manually set user state here.
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
@@ -64,6 +69,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     onClose();
   };
 
+  // Creates the auth user. The `options.data.name` payload is what the
+  // `handle_new_user` trigger (in the SQL migration) reads to populate the
+  // `profiles.name` column automatically.
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
@@ -100,7 +108,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     onClose();
   };
 
-  const handleOAuth = async (provider: 'google' | 'apple') => {
+  // Google sign-in. Requires the provider to be enabled with real
+  // credentials in Supabase Dashboard → Authentication → Providers.
+  // (Apple sign-in was removed — Google-only for now.)
+  const handleOAuth = async (provider: 'google') => {
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
       options: { redirectTo: window.location.origin },
@@ -163,14 +174,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
             <button type="submit" disabled={isSubmitting} className="w-full bg-[#C9A84C] text-[#0F2318] font-sans text-[11px] tracking-[0.2em] uppercase py-4 hover:bg-[#b8943d] transition-colors disabled:opacity-50">
               {isSubmitting ? 'Signing In…' : 'Sign In'}
             </button>
-            <div className="flex gap-3">
-              <button type="button" onClick={() => handleOAuth('google')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
-                Google
-              </button>
-              <button type="button" onClick={() => handleOAuth('apple')} className="flex-1 border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
-                Apple
-              </button>
-            </div>
+            {/* Google-only OAuth — Apple sign-in was removed */}
+            <button type="button" onClick={() => handleOAuth('google')} className="w-full border border-[rgba(201,168,76,0.3)] text-[#C9A84C] font-sans text-[11px] tracking-widest uppercase py-3 hover:bg-[rgba(201,168,76,0.05)] transition-colors">
+              Google
+            </button>
             <p className="text-center font-sans text-[12px] text-[rgba(245,240,232,0.5)]">
               Don't have an account?{' '}
               <button type="button" onClick={() => { setTab('register'); setEmail(''); setPassword(''); setErrors({}); }} className="text-[#C9A84C] underline">Register here</button>

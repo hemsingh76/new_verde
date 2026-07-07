@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useLocation } from 'wouter';
 import { WatchCard } from '../components/common/WatchCard';
-import { WATCHES } from '../services/data';
+import { useWatches } from '../hooks/useWatches';
 import { useAnimatedCounter } from '../hooks/useAnimatedCounter';
 import { SEOHead } from '../components/common/SEOHead';
 
@@ -32,7 +32,9 @@ const Landing: React.FC = () => {
     return () => window.removeEventListener('filterchange', applyFilter);
   }, [location]);
 
-  const filteredWatches = WATCHES.filter(watch => {
+  const { watches, loading: watchesLoading } = useWatches();
+
+  const filteredWatches = watches.filter(watch => {
     if (filter === 'ALL') return true;
     if (filter === 'LIMITED') return watch.limited;
     return watch.category.toUpperCase() === filter;
@@ -144,7 +146,11 @@ const Landing: React.FC = () => {
             <p className="font-sans text-[14px] text-[rgba(245,240,232,0.6)]">Precision, manifested in six distinct philosophies.</p>
           </div>
 
-          {filteredWatches.length > 0 ? (
+          {watchesLoading ? (
+            <div className="text-center py-32">
+              <p className="font-sans text-[13px] text-[rgba(245,240,232,0.4)]">Loading the collection…</p>
+            </div>
+          ) : filteredWatches.length > 0 ? (
             <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-24">
               {filteredWatches.map((watch) => (
                 <div key={`${filter}-${watch.id}`} className="reveal">
